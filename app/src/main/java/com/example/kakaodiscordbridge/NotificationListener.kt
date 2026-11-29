@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 class NotificationListener : NotificationListenerService() {
@@ -61,12 +62,107 @@ class NotificationListener : NotificationListenerService() {
     }
     private val channelNameCache = ConcurrentHashMap<String, String>()
 
+    // 홈서버 전송 (디스코드 설정과 상관없이 동작)
+    private var home: HomeServerClient? = null
+    private val appNameCache = ConcurrentHashMap<String, String>()
+
     // ======================== 초기화 ========================
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+        initHome()
         setup()
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // 알림 접근이 연결되면 지금 알림창 전체를 홈서버에 맞춤
+        home?.requestSnapshot()
+    }
+
+    // ======================== 홈서버 ========================
+
+    private fun initHome() {
+        if (home != null) return
+        home = HomeServerClient(this, BridgeConfig(this)).also { client ->
+            client.setSnapshotProvider {
+                activeNotifications.mapNotNull { toHomeEvent(it, "posted") }
+            }
+        }
+    }
+
+    private fun appLabel(pkg: String): String = appNameCache.getOrPut(pkg) {
+        try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Exception) {
+            pkg.substringAfterLast(".")
+        }
+    }
+
+    /** 홈서버로 보낼 알림 정보. 보내지 않을 알림(이 앱, 미디어 재생 등)은 null */
+    private fun toHomeEvent(sbn: StatusBarNotification, type: String): JSONObject? {
+        val pkg = sbn.packageName
+        if (pkg == packageName) return null
+        if (type == "removed") {
+            return JSONObject().put("type", "removed").put("key", sbn.key).put("pkg", pkg)
+        }
+
+        val n = sbn.notification
+        val extras = n.extras
+        val template = extras.getString("android.template") ?: ""
+        if (template.contains("MediaStyle")) return null
+
+        val title = extras.getCharSequence("android.title")?.toString() ?: ""
+        val shortText = extras.getCharSequence("android.text")?.toString() ?: ""
+        // 카톡은 마지막 메시지(android.text)만, 다른 앱은 펼친 내용(bigText)이 있으면 그것을 사용
+        val bigText = extras.getCharSequence("android.bigText")?.toString() ?: ""
+        val text = if (pkg == KAKAO_PACKAGE || bigText.isEmpty()) shortText else bigText
+        if (title.isEmpty() && text.isEmpty()) return null
+
+        val isGroup = extras.getBoolean("android.isGroupConversation", false)
+        var conversation = extras.getCharSequence("android.conversationTitle")?.toString() ?: ""
+        if (conversation.isEmpty() && isGroup) {
+            conversation = extras.getCharSequence("android.subText")?.toString() ?: ""
+        }
+
+        return JSONObject()
+            .put("type", "posted")
+            .put("key", sbn.key)
+            .put("pkg", pkg)
+            .put("app", appLabel(pkg))
+            .put("title", title)
+            .put("text", text)
+            .put("conversation", conversation)
+            .put("group", isGroup)
+            .put("category", n.category ?: "")
+            .put("summary", (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0)
+            .put("ongoing", (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+            .put("posted_at", sbn.postTime)
+    }
+
+    private fun forwardToHome(sbn: StatusBarNotification, type: String) {
+        try {
+            toHomeEvent(sbn, type)?.let { home?.enqueue(it) }
+        } catch (e: Exception) {
+            Log.e(TAG, "홈서버 전송 준비 오류: $e")
+        }
+    }
+
+    /** 설정 화면 "연결 시험" */
+    fun testHome(callback: (String) -> Unit) {
+        initHome()
+        home?.testConnection(callback) ?: callback("실패: 홈서버 전송이 준비되지 않았습니다")
+    }
+
+    /** 홈서버 전송을 다시 켰을 때: 상태창 전체부터 다시 맞춤 */
+    fun resyncHome() {
+        home?.requestSnapshot()
+    }
+
+    fun homeStatus(): String {
+        val h = home ?: return "홈서버: 준비 안 됨"
+        return "홈서버: ${h.lastResult}"
     }
 
     private fun setup() {
@@ -168,6 +264,7 @@ class NotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (!isServiceActive) return
         if (sbn.packageName == "com.example.kakaodiscordbridge") return
+        forwardToHome(sbn, "posted")   // 홈서버는 디스코드 설정과 상관없이 전송
         if (!isSetup) setup()
         if (config == null) return
 
@@ -184,6 +281,7 @@ class NotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (!isServiceActive) return
+        forwardToHome(sbn, "removed")
         syncAlertPanel()
     }
 
@@ -519,6 +617,7 @@ class NotificationListener : NotificationListenerService() {
 
     fun startService() {
         isServiceActive = true
+        home?.requestSnapshot()
         Thread {
             api?.sendLog(config!!.logChannelId, "서비스 시작")
             syncAlertPanel()
@@ -535,5 +634,7 @@ class NotificationListener : NotificationListenerService() {
     override fun onDestroy() {
         super.onDestroy()
         gateway?.disconnect()
+        home?.shutdown()
+        home = null
     }
 }

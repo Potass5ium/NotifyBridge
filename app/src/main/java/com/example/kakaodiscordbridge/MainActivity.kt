@@ -38,9 +38,55 @@ class MainActivity : Activity() {
         val etSettingsId = addField(layout, "설정 채널 ID", config.settingsChannelId)
         val etAlertId = addField(layout, "알림 채널 ID", config.alertChannelId)
 
+        // ── 홈서버 (디스코드와 별개로 동작) ──
+        val homeTitle = TextView(this).apply {
+            text = "홈서버 알림 전송"
+            textSize = 18f
+            setPadding(0, 40, 0, 0)
+        }
+        layout.addView(homeTitle)
+        val etHomeUrl = addField(layout, "홈서버 주소 (Tailscale)", config.homeServerUrl)
+
+        val homeStatus = TextView(this).apply {
+            text = NotificationListener.instance?.homeStatus() ?: "홈서버: 알림 접근 권한이 켜지면 시작됩니다"
+            textSize = 14f
+            setPadding(0, 8, 0, 8)
+        }
+
+        val btnHomeToggle = Button(this)
+        fun refreshHomeToggle() {
+            btnHomeToggle.text = if (config.homeEnabled) "홈서버 전송: 켜짐 (누르면 끄기)" else "홈서버 전송: 꺼짐 (누르면 켜기)"
+        }
+        refreshHomeToggle()
+        btnHomeToggle.setOnClickListener {
+            config.homeEnabled = !config.homeEnabled
+            refreshHomeToggle()
+            if (config.homeEnabled) NotificationListener.instance?.resyncHome()
+        }
+        layout.addView(btnHomeToggle)
+
+        val btnHomeTest = Button(this).apply {
+            text = "홈서버 연결 시험"
+            setOnClickListener {
+                config.homeServerUrl = etHomeUrl.text.toString().trim()
+                val listener = NotificationListener.instance
+                if (listener == null) {
+                    homeStatus.text = "실패: 알림 접근 권한을 먼저 켜주세요"
+                    return@setOnClickListener
+                }
+                homeStatus.text = "시험 중..."
+                listener.testHome { result ->
+                    runOnUiThread { homeStatus.text = result }
+                }
+            }
+        }
+        layout.addView(btnHomeTest)
+        layout.addView(homeStatus)
+
         val btnSave = Button(this).apply {
             text = "저장"
             setOnClickListener {
+                config.homeServerUrl = etHomeUrl.text.toString().trim()
                 config.botToken = etToken.text.toString().trim()
                 config.serverId = etServerId.text.toString().trim()
                 config.categoryId = etCategoryId.text.toString().trim()

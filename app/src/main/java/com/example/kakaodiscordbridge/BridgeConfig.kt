@@ -62,6 +62,18 @@ class BridgeConfig(context: Context) {
         get() = prefs.getInt("polling_slowdown", 10)
         set(value) = prefs.edit().putInt("polling_slowdown", value).apply()
 
+    // ======================== 홈서버 (디스코드와 별개) ========================
+
+    // 갤럭시 Tailscale을 거쳐 접속 (Tailscale 계정 인증)
+    var homeServerUrl: String
+        get() = prefs.getString("home_server_url", "https://home.tail642556.ts.net") ?: ""
+        set(value) = prefs.edit().putString("home_server_url", value).apply()
+
+    var homeEnabled: Boolean
+        get() = prefs.getBoolean("home_enabled", true)
+        set(value) = prefs.edit().putBoolean("home_enabled", value).apply()
+
+    /** 디스코드 설정 완료 여부 (홈서버 전송은 이것과 상관없이 동작) */
     fun isConfigured(): Boolean {
         return botToken.isNotEmpty() &&
                 serverId.isNotEmpty() &&
