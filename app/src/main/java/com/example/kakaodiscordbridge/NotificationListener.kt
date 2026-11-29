@@ -125,6 +125,9 @@ class NotificationListener : NotificationListenerService() {
         if (conversation.isEmpty() && isGroup) {
             conversation = extras.getCharSequence("android.subText")?.toString() ?: ""
         }
+        // 카톡 단체방 알림에는 방 이름이 없어서, 채팅방 ID(sbn.tag)로 방을 구분함 (디스코드 채널과 같은 방식)
+        // 홈서버가 이 ID에 사용자가 정한 방 이름을 붙임. 화면/알림에는 보이지 않음
+        val chatId = if (pkg == KAKAO_PACKAGE && isGroup) (sbn.tag ?: "") else ""
 
         return JSONObject()
             .put("type", "posted")
@@ -135,6 +138,7 @@ class NotificationListener : NotificationListenerService() {
             .put("text", text)
             .put("conversation", conversation)
             .put("group", isGroup)
+            .put("chat_id", chatId)
             .put("category", n.category ?: "")
             .put("summary", (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0)
             .put("ongoing", (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
