@@ -24,27 +24,13 @@ class MainActivity : Activity() {
         }
 
         val titleText = TextView(this).apply {
-            text = "KakaoDiscord Bridge 설정"
+            text = "NotifyBridge 설정"
             textSize = 22f
             setPadding(0, 0, 0, 32)
         }
         layout.addView(titleText)
 
-        val etToken = addField(layout, "Bot Token", config.botToken)
-        val etServerId = addField(layout, "Server ID", config.serverId)
-        val etCategoryId = addField(layout, "카톡 카테고리 ID", config.categoryId)
-        val etUserId = addField(layout, "내 Discord 사용자 ID", config.myUserId)
-        val etLogId = addField(layout, "로그 채널 ID", config.logChannelId)
-        val etSettingsId = addField(layout, "설정 채널 ID", config.settingsChannelId)
-        val etAlertId = addField(layout, "알림 채널 ID", config.alertChannelId)
-
-        // ── 홈서버 (디스코드와 별개로 동작) ──
-        val homeTitle = TextView(this).apply {
-            text = "홈서버 알림 전송"
-            textSize = 18f
-            setPadding(0, 40, 0, 0)
-        }
-        layout.addView(homeTitle)
+        // ── 홈서버 알림 전송 ──
         val etHomeUrl = addField(layout, "홈서버 주소 (Tailscale)", config.homeServerUrl)
 
         val homeStatus = TextView(this).apply {
@@ -87,14 +73,8 @@ class MainActivity : Activity() {
             text = "저장"
             setOnClickListener {
                 config.homeServerUrl = etHomeUrl.text.toString().trim()
-                config.botToken = etToken.text.toString().trim()
-                config.serverId = etServerId.text.toString().trim()
-                config.categoryId = etCategoryId.text.toString().trim()
-                config.myUserId = etUserId.text.toString().trim()
-                config.logChannelId = etLogId.text.toString().trim()
-                config.settingsChannelId = etSettingsId.text.toString().trim()
-                config.alertChannelId = etAlertId.text.toString().trim()
-                Toast.makeText(this@MainActivity, "저장 완료. 앱을 재시작하세요.", Toast.LENGTH_SHORT).show()
+                NotificationListener.instance?.resyncHome()
+                Toast.makeText(this@MainActivity, "저장 완료", Toast.LENGTH_SHORT).show()
             }
         }
         layout.addView(btnSave)
@@ -128,7 +108,7 @@ class MainActivity : Activity() {
         }
         layout.addView(btnNotification)
         val statusText = TextView(this).apply {
-            text = if (config.isConfigured()) "상태: 설정 완료" else "상태: 설정 필요"
+            text = "알림 전송 (일시 중지 / 다시 시작)"
             textSize = 16f
             setPadding(0, 32, 0, 0)
         }
