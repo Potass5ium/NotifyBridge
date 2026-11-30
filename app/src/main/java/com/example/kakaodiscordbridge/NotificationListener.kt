@@ -24,8 +24,13 @@ class NotificationListener : NotificationListenerService() {
 
     private var isServiceActive = true
 
-    // 카톡 방별 답장 버튼 (알림에 붙어 오는 답장 기능). 홈서버 답장 기능에서 사용 예정
-    private val replyActions = ConcurrentHashMap<String, Notification.Action>()
+    // 카톡 알림의 답장 기능 (알림 키 → (답장 기능, 받은 시각)). 알림이 사라져도 들고 있음
+    // 갤럭시 재부팅이나 이 앱이 다시 시작되면 사라짐 (그때 알림창에 남아 있던 카톡은 복구)
+    private val replyActions = ConcurrentHashMap<String, Pair<Notification.Action, Long>>()
+    private val MAX_REPLY_ACTIONS = 300
+
+    // 홈서버 → 갤럭시 명령 통로 (카톡 답장)
+    private var replyChannel: ReplyChannel? = null
 
     // 홈서버 전송
     private var home: HomeServerClient? = null
@@ -36,8 +41,13 @@ class NotificationListener : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ReplyChannel.installCrashRecorder(this)
         BridgeConfig(this).clearLegacyDiscord(this)
         initHome()
+        replyChannel = ReplyChannel(this, BridgeConfig(this),
+            onReply = { keys, text -> replyByKeys(keys, text) },
+            capsProvider = { replyActions.map { (k, v) -> k to v.second } }
+        ).also { it.start() }
     }
 
     override fun onListenerConnected() {
@@ -132,7 +142,7 @@ class NotificationListener : NotificationListenerService() {
 
     fun homeStatus(): String {
         val h = home ?: return "홈서버: 준비 안 됨"
-        return "홈서버: ${h.lastResult}"
+        return "홈서버: ${h.lastResult}\n답장 통로: ${replyChannel?.lastResult ?: "준비 안 됨"} (답장 가능한 알림 ${replyActions.size}개)"
     }
 
     // ======================== 알림 처리 ========================
@@ -151,21 +161,15 @@ class NotificationListener : NotificationListenerService() {
 
     // ======================== 카톡 답장 버튼 저장 ========================
 
-    /** 카톡 방 이름: 단체방은 채팅방 ID(sbn.tag), 개인방은 상대 이름 */
-    private fun kakaoRoom(sbn: StatusBarNotification): String {
-        val extras = sbn.notification.extras
-        val isGroup = extras.getBoolean("android.isGroupConversation", false)
-        val title = extras.getString("android.title") ?: ""
-        val subText = extras.getCharSequence("android.subText")?.toString() ?: ""
-        return if (isGroup) (sbn.tag ?: "") else if (subText.isNotEmpty()) subText else title
-    }
-
     private fun saveReplyAction(sbn: StatusBarNotification) {
-        val room = kakaoRoom(sbn)
-        if (room.isEmpty()) return
-        sbn.notification.actions?.forEach { action ->
-            if (action.remoteInputs?.isNotEmpty() == true) replyActions[room] = action
+        val action = sbn.notification.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return
+        replyActions[sbn.key] = action to System.currentTimeMillis()
+        // 너무 많아지면 오래된 것부터 버림
+        if (replyActions.size > MAX_REPLY_ACTIONS) {
+            replyActions.entries.sortedBy { it.value.second }.take(replyActions.size - MAX_REPLY_ACTIONS)
+                .forEach { replyActions.remove(it.key) }
         }
+        replyChannel?.capsChanged()
     }
 
     /** 서비스가 다시 연결됐을 때 알림창에 남아 있는 카톡 알림에서 답장 버튼 복구 */
@@ -181,20 +185,36 @@ class NotificationListener : NotificationListenerService() {
 
     // ======================== 카톡 답장 ========================
 
-    fun replyToKakao(room: String, message: String): Boolean {
-        val action = replyActions[room] ?: return false
-        return try {
-            val remoteInput = action.remoteInputs?.firstOrNull() ?: return false
-            val intent = Intent()
-            val bundle = Bundle()
-            bundle.putCharSequence(remoteInput.resultKey, message)
-            RemoteInput.addResultsToIntent(action.remoteInputs, intent, bundle)
-            action.actionIntent.send(this, 0, intent)
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "답장 오류: $room - $e")
-            false
+    /**
+     * 홈서버에서 온 답장 보내기. keys: 그 방의 알림 키들 (최근 것부터).
+     * 성공이면 null, 실패면 이유
+     */
+    fun replyByKeys(keys: List<String>, message: String): String? {
+        var expired = false
+        for (key in keys) {
+            val action = replyActions[key]?.first ?: continue
+            try {
+                val remoteInputs = action.remoteInputs ?: continue
+                val remoteInput = remoteInputs.firstOrNull() ?: continue
+                val intent = Intent()
+                val bundle = Bundle()
+                bundle.putCharSequence(remoteInput.resultKey, message)
+                RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
+                action.actionIntent.send(this, 0, intent)
+                return null
+            } catch (e: android.app.PendingIntent.CanceledException) {
+                // 카톡이 이 답장 기능을 무효로 만듦 (카톡 업데이트, 강제 종료 등)
+                replyActions.remove(key)
+                expired = true
+                Log.w(TAG, "답장 기능 만료: $key")
+            } catch (e: Exception) {
+                Log.e(TAG, "답장 오류: $key - $e")
+                return "답장 오류: ${e.javaClass.simpleName}"
+            }
         }
+        replyChannel?.capsChanged()
+        return if (expired) "카톡 답장 기능이 만료되었습니다 (이 방에 카톡이 다시 와야 합니다)"
+               else "답장 기능이 없습니다 (갤럭시 재시작 등으로 사라짐, 이 방에 카톡이 다시 와야 합니다)"
     }
 
     // ======================== 서비스 제어 ========================
@@ -212,6 +232,8 @@ class NotificationListener : NotificationListenerService() {
         super.onDestroy()
         home?.shutdown()
         home = null
+        replyChannel?.shutdown()
+        replyChannel = null
         if (instance === this) instance = null
     }
 }
