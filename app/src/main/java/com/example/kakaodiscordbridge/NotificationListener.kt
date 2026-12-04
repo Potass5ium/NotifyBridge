@@ -3,15 +3,20 @@ package com.example.kakaodiscordbridge
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Intent
+import android.app.Person
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Icon
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -82,7 +87,7 @@ class NotificationListener : NotificationListenerService() {
     }
 
     /** 홈서버로 보낼 알림 정보. 보내지 않을 알림(이 앱, 미디어 재생 등)은 null */
-    private fun toHomeEvent(sbn: StatusBarNotification, type: String): JSONObject? {
+    private fun toHomeEvent(sbn: StatusBarNotification, type: String, withMedia: Boolean = false): JSONObject? {
         val pkg = sbn.packageName
         if (pkg == packageName) return null
         if (type == "removed") {
@@ -110,7 +115,12 @@ class NotificationListener : NotificationListenerService() {
         // 홈서버가 이 ID에 사용자가 정한 방 이름을 붙임. 화면/알림에는 보이지 않음
         val chatId = if (pkg == KAKAO_PACKAGE && isGroup) (sbn.tag ?: "") else ""
 
-        val probe = if (pkg == KAKAO_PACKAGE && PROBE_WORDS.any { text.contains(it) }) kakaoProbe(sbn) else null
+        // 새 카톡 알림이면 사진/이모티콘과 프로필 사진(바뀌었을 때만)을 함께 보냄
+        // (묶음 요약 알림, 통화 같은 진행 중 알림은 서버가 저장하지 않으므로 제외)
+        val isMessage = withMedia && pkg == KAKAO_PACKAGE &&
+            (n.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT)) == 0
+        val media = if (isMessage) kakaoMedia(sbn, text) else null
+        val avatar = if (isMessage) kakaoAvatar(sbn, "${if (isGroup) chatId else ""}|$title") else null
 
         return JSONObject()
             .put("type", "posted")
@@ -126,63 +136,95 @@ class NotificationListener : NotificationListenerService() {
             .put("summary", (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0)
             .put("ongoing", (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
             .put("posted_at", sbn.postTime)
-            .apply { if (probe != null) put("probe", probe) }
+            .apply {
+                if (media != null) put("media", media)
+                if (avatar != null) put("avatar", avatar)
+            }
     }
 
-    // ======================== 카톡 사진 알림 확인 (임시) ========================
-    // 사진/이모티콘/동영상 카톡 알림 안에 그림이 들어 있는지, 이 앱이 읽을 수 있는지 홈서버 로그로 보냄.
-    // 확인이 끝나면 지우거나 사진 기능으로 바꿈
+    // ======================== 카톡 사진/이모티콘, 프로필 사진 ========================
+    // 카톡 알림(대화형)의 마지막 메시지에 사진/이모티콘 파일 주소가 들어 있고, 이 앱도 읽을 수 있음 (2026-12-04 확인).
+    // 새로 온 알림일 때만 파일을 읽어 base64로 함께 보냄 (상태창 전체 보내기 때는 안 보냄)
 
-    private val PROBE_WORDS = listOf("사진", "이모티콘", "동영상", "파일")
-
-    private fun describe(v: Any?): String = when (v) {
-        null -> "null"
-        is Bitmap -> "Bitmap ${v.width}x${v.height}"
-        is Icon -> "Icon ${v.toString().take(80)}"
-        is Uri -> "Uri $v"
-        is CharSequence -> "글자 ${v.length}자"
-        is Bundle -> "Bundle(${v.keySet().joinToString(",")})"
-        is Array<*> -> "${v.javaClass.componentType?.simpleName}[${v.size}]"
-        else -> v.javaClass.simpleName
-    }
-
-    /** content:// 주소를 이 앱이 열 수 있는지: "읽기 가능 1234바이트" 또는 실패 이유 */
-    private fun tryRead(uri: Uri): String = try {
-        contentResolver.openAssetFileDescriptor(uri, "r")?.use { "읽기 가능 ${it.length}바이트" } ?: "열기 결과 없음"
-    } catch (e: Exception) {
-        "읽기 불가 ${e.javaClass.simpleName}"
-    }
+    private val MAX_MEDIA_BYTES = 5 * 1024 * 1024
+    // 프로필 사진은 바뀌었을 때만 보냄: (방 + 보낸 사람) → 마지막으로 보낸 그림의 해시
+    private val avatarSent = ConcurrentHashMap<String, Int>()
 
     @Suppress("DEPRECATION")
-    private fun kakaoProbe(sbn: StatusBarNotification): JSONObject {
-        val n = sbn.notification
-        val extras = n.extras
-        val out = JSONObject()
-        try {
-            val keys = JSONObject()
-            for (k in extras.keySet()) keys.put(k, describe(extras.get(k)))
-            out.put("extras", keys)
-            out.put("largeIcon", describe(n.getLargeIcon()))
-            (extras.get("android.picture") as? Bitmap)?.let { out.put("picture", "${it.width}x${it.height}") }
-            // 대화형 알림의 메시지별 정보 (사진이면 type=image/..., uri=content://...)
-            val msgs = JSONArray()
-            extras.getParcelableArray("android.messages")?.forEach { p ->
-                val b = p as? Bundle ?: return@forEach
-                val m = JSONObject()
-                for (k in b.keySet()) m.put(k, describe(b.get(k)))
-                (b.get("uri") as? Uri)?.let { m.put("uri_read", tryRead(it)) }
-                msgs.put(m)
+    private fun lastMessage(extras: Bundle): Bundle? =
+        extras.getParcelableArray("android.messages")?.lastOrNull() as? Bundle
+
+    /** content:// 파일 읽기 (너무 크거나 못 읽으면 null) */
+    private fun readUri(uri: Uri): ByteArray? {
+        return try {
+            contentResolver.openInputStream(uri)?.use { inp ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_MEDIA_BYTES) return null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
             }
-            out.put("messages", msgs)
         } catch (e: Exception) {
-            out.put("error", e.toString())
+            Log.w(TAG, "카톡 그림 읽기 실패: $e")
+            null
         }
-        return out
+    }
+
+    /** 사진/이모티콘: {"kind": "photo"|"emoticon", "data": base64} */
+    @Suppress("DEPRECATION")
+    private fun kakaoMedia(sbn: StatusBarNotification, text: String): JSONObject? {
+        val msg = lastMessage(sbn.notification.extras) ?: return null
+        val type = msg.getCharSequence("type")?.toString() ?: return null
+        if (!type.startsWith("image/")) return null
+        if (msg.getCharSequence("text")?.toString() != text) return null   // 이 알림의 메시지가 맞는지
+        val uri = msg.get("uri") as? Uri ?: return null
+        val bytes = readUri(uri) ?: return null
+        val kind = if (uri.toString().contains("emoticon")) "emoticon" else "photo"
+        return JSONObject().put("kind", kind).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+    }
+
+    /** 보낸 사람 프로필 사진 (지난번과 같으면 null) */
+    @Suppress("DEPRECATION")
+    private fun kakaoAvatar(sbn: StatusBarNotification, owner: String): JSONObject? {
+        return try {
+            val n = sbn.notification
+            var icon: Icon? = null
+            if (Build.VERSION.SDK_INT >= 28) {
+                icon = (lastMessage(n.extras)?.getParcelable("sender_person") as? Person)?.icon
+            }
+            if (icon == null) icon = n.getLargeIcon()
+            val drawable = icon?.loadDrawable(this) ?: return null
+            val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) drawable.bitmap else {
+                val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 135
+                val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 135
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    val c = Canvas(it)
+                    drawable.setBounds(0, 0, w, h)
+                    drawable.draw(c)
+                }
+            }
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            val bytes = out.toByteArray()
+            val hash = bytes.contentHashCode()
+            if (avatarSent[owner] == hash) return null
+            avatarSent[owner] = hash
+            JSONObject().put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        } catch (e: Exception) {
+            Log.w(TAG, "프로필 사진 읽기 실패: $e")
+            null
+        }
     }
 
     private fun forwardToHome(sbn: StatusBarNotification, type: String) {
         try {
-            toHomeEvent(sbn, type)?.let { home?.enqueue(it) }
+            toHomeEvent(sbn, type, withMedia = type == "posted")?.let { home?.enqueue(it) }
         } catch (e: Exception) {
             Log.e(TAG, "홈서버 전송 준비 오류: $e")
         }
