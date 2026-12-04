@@ -3,10 +3,14 @@ package com.example.kakaodiscordbridge
 import android.app.Notification
 import android.app.RemoteInput
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -46,7 +50,8 @@ class NotificationListener : NotificationListenerService() {
         initHome()
         replyChannel = ReplyChannel(this, BridgeConfig(this),
             onReply = { keys, text -> replyByKeys(keys, text) },
-            capsProvider = { replyActions.map { (k, v) -> k to v.second } }
+            capsProvider = { replyActions.map { (k, v) -> k to v.second } },
+            onSnapshot = { home?.requestSnapshot() }
         ).also { it.start() }
     }
 
@@ -105,6 +110,8 @@ class NotificationListener : NotificationListenerService() {
         // 홈서버가 이 ID에 사용자가 정한 방 이름을 붙임. 화면/알림에는 보이지 않음
         val chatId = if (pkg == KAKAO_PACKAGE && isGroup) (sbn.tag ?: "") else ""
 
+        val probe = if (pkg == KAKAO_PACKAGE && PROBE_WORDS.any { text.contains(it) }) kakaoProbe(sbn) else null
+
         return JSONObject()
             .put("type", "posted")
             .put("key", sbn.key)
@@ -119,6 +126,58 @@ class NotificationListener : NotificationListenerService() {
             .put("summary", (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0)
             .put("ongoing", (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
             .put("posted_at", sbn.postTime)
+            .apply { if (probe != null) put("probe", probe) }
+    }
+
+    // ======================== 카톡 사진 알림 확인 (임시) ========================
+    // 사진/이모티콘/동영상 카톡 알림 안에 그림이 들어 있는지, 이 앱이 읽을 수 있는지 홈서버 로그로 보냄.
+    // 확인이 끝나면 지우거나 사진 기능으로 바꿈
+
+    private val PROBE_WORDS = listOf("사진", "이모티콘", "동영상", "파일")
+
+    private fun describe(v: Any?): String = when (v) {
+        null -> "null"
+        is Bitmap -> "Bitmap ${v.width}x${v.height}"
+        is Icon -> "Icon ${v.toString().take(80)}"
+        is Uri -> "Uri $v"
+        is CharSequence -> "글자 ${v.length}자"
+        is Bundle -> "Bundle(${v.keySet().joinToString(",")})"
+        is Array<*> -> "${v.javaClass.componentType?.simpleName}[${v.size}]"
+        else -> v.javaClass.simpleName
+    }
+
+    /** content:// 주소를 이 앱이 열 수 있는지: "읽기 가능 1234바이트" 또는 실패 이유 */
+    private fun tryRead(uri: Uri): String = try {
+        contentResolver.openAssetFileDescriptor(uri, "r")?.use { "읽기 가능 ${it.length}바이트" } ?: "열기 결과 없음"
+    } catch (e: Exception) {
+        "읽기 불가 ${e.javaClass.simpleName}"
+    }
+
+    @Suppress("DEPRECATION")
+    private fun kakaoProbe(sbn: StatusBarNotification): JSONObject {
+        val n = sbn.notification
+        val extras = n.extras
+        val out = JSONObject()
+        try {
+            val keys = JSONObject()
+            for (k in extras.keySet()) keys.put(k, describe(extras.get(k)))
+            out.put("extras", keys)
+            out.put("largeIcon", describe(n.getLargeIcon()))
+            (extras.get("android.picture") as? Bitmap)?.let { out.put("picture", "${it.width}x${it.height}") }
+            // 대화형 알림의 메시지별 정보 (사진이면 type=image/..., uri=content://...)
+            val msgs = JSONArray()
+            extras.getParcelableArray("android.messages")?.forEach { p ->
+                val b = p as? Bundle ?: return@forEach
+                val m = JSONObject()
+                for (k in b.keySet()) m.put(k, describe(b.get(k)))
+                (b.get("uri") as? Uri)?.let { m.put("uri_read", tryRead(it)) }
+                msgs.put(m)
+            }
+            out.put("messages", msgs)
+        } catch (e: Exception) {
+            out.put("error", e.toString())
+        }
+        return out
     }
 
     private fun forwardToHome(sbn: StatusBarNotification, type: String) {

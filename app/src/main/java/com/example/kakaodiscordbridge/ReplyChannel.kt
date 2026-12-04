@@ -14,10 +14,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * 홈서버 → 갤럭시 명령 통로 (카톡 답장)
+ * 홈서버 → 갤럭시 명령 통로 (카톡 답장, 상태창 다시 보내기)
  *
- * - 홈서버에 "보낼 답장 있어?"를 물어 두고 기다림 (GET /notify/api/device/poll, 최대 25초).
- *   답장이 생기면 홈서버가 바로 응답 → 카톡 알림의 답장 기능으로 보내고 결과 보고 (POST /notify/api/device/result)
+ * - 앱이 켜져 있는 동안 홈서버에 "할 일 있어?"를 계속 물어 두고 기다림 (GET /notify/api/device/poll, 최대 25초).
+ *   카톡이 오는 것과 상관없이 항상 연결되어 있음
+ * - reply: 카톡 알림의 답장 기능으로 보내고 결과 보고 (POST /notify/api/device/result)
+ * - snapshot: 지금 알림창 전체를 홈서버로 다시 보냄 (홈서버 상태창 새로고침 버튼)
  * - 답장 기능을 가진 알림 키 목록이 바뀌면 홈서버에 알림 (POST /notify/api/device/caps)
  * - 앱이 켜질 때 시작 시각, 갤럭시 재부팅 직후인지, 지난번 오류로 꺼졌다면 그 내용 보고 (POST /notify/api/device/hello)
  * - 연결이 안 되면 5초 → 10초 → ... 최대 60초 간격으로 다시 시도
@@ -29,6 +31,8 @@ class ReplyChannel(
     private val onReply: (List<String>, String) -> String?,
     /** 답장 기능을 가진 알림 키 목록 [(키, 받은 시각)] */
     private val capsProvider: () -> List<Pair<String, Long>>,
+    /** 알림창 전체를 홈서버로 다시 보내기 */
+    private val onSnapshot: () -> Unit,
 ) {
     companion object {
         private const val TAG = "KDBridge-Reply"
@@ -132,6 +136,15 @@ class ReplyChannel(
     }
 
     private fun handle(cmd: JSONObject) {
+        if (cmd.optString("type") == "snapshot") {
+            Log.d(TAG, "상태창 다시 보내기 요청")
+            try {
+                onSnapshot()
+            } catch (e: Exception) {
+                Log.e(TAG, "상태창 다시 보내기 오류: $e")
+            }
+            return
+        }
         if (cmd.optString("type") != "reply") return
         val id = cmd.optLong("id")
         val keysJson = cmd.optJSONArray("keys") ?: JSONArray()
