@@ -1,6 +1,7 @@
 package com.example.kakaodiscordbridge
 
 import android.content.Context
+import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,12 +15,15 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * 홈서버 → 갤럭시 명령 통로 (카톡 답장, 상태창 다시 보내기)
+ * 홈서버 → 갤럭시 명령 통로 (카톡/문자 답장, 상태창 다시 보내기, 알림 지우기)
  *
  * - 앱이 켜져 있는 동안 홈서버에 "할 일 있어?"를 계속 물어 두고 기다림 (GET /notify/api/device/poll, 최대 25초).
  *   카톡이 오는 것과 상관없이 항상 연결되어 있음
  * - reply: 카톡 알림의 답장 기능으로 보내고 결과 보고 (POST /notify/api/device/result)
  * - snapshot: 지금 알림창 전체를 홈서버로 다시 보냄 (홈서버 상태창 새로고침 버튼)
+ * - dismiss: 홈서버에서 읽은 방의 알림을 갤럭시 알림창에서 지움
+ * - 연결할 때마다 배터리(%, 충전 중)를 함께 보냄
+ * - 연결될 때마다 홈서버 알림 전송이 재시도 대기 중인지 확인해서 바로 보내게 함
  * - 답장 기능을 가진 알림 키 목록이 바뀌면 홈서버에 알림 (POST /notify/api/device/caps)
  * - 앱이 켜질 때 시작 시각, 갤럭시 재부팅 직후인지, 지난번 오류로 꺼졌다면 그 내용 보고 (POST /notify/api/device/hello)
  * - 연결이 안 되면 5초 → 10초 → ... 최대 60초 간격으로 다시 시도
@@ -33,6 +37,10 @@ class ReplyChannel(
     private val capsProvider: () -> List<Pair<String, Long>>,
     /** 알림창 전체를 홈서버로 다시 보내기 */
     private val onSnapshot: () -> Unit,
+    /** 알림 지우기: [(알림 키, 이 시각까지 온 것만)] → 지운 개수 */
+    private val onDismiss: (List<Pair<String, Long>>) -> Int,
+    /** 연결(poll) 성공할 때마다 */
+    private val onConnected: () -> Unit,
 ) {
     companion object {
         private const val TAG = "KDBridge-Reply"
@@ -107,6 +115,11 @@ class ReplyChannel(
             if (err == null) {
                 backoff = 0
                 lastResult = "연결됨"
+                try {
+                    onConnected()
+                } catch (e: Exception) {
+                    Log.e(TAG, "연결 후 처리 오류: $e")
+                }
             } else {
                 backoff = if (backoff == 0L) 5 else minOf(backoff * 2, 60)
                 lastResult = "연결 실패: $err (${backoff}초 뒤 재시도)"
@@ -122,7 +135,7 @@ class ReplyChannel(
         val base = baseUrl() ?: return "홈서버 주소가 비어 있습니다"
         return try {
             val req = Request.Builder()
-                .url("$base/notify/api/device/poll?device=${HomeServerClient.DEVICE}&wait=$WAIT_SEC")
+                .url("$base/notify/api/device/poll?device=${HomeServerClient.DEVICE}&wait=$WAIT_SEC${batteryQuery()}")
                 .get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return "HTTP ${resp.code}"
@@ -135,7 +148,28 @@ class ReplyChannel(
         }
     }
 
+    /** "&battery=85&charging=1" (읽지 못하면 빈 문자열) */
+    private fun batteryQuery(): String = try {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (pct in 0..100) "&battery=$pct&charging=${if (bm.isCharging) 1 else 0}" else ""
+    } catch (_: Exception) {
+        ""
+    }
+
     private fun handle(cmd: JSONObject) {
+        if (cmd.optString("type") == "dismiss") {
+            val arr = cmd.optJSONArray("items") ?: JSONArray()
+            val items = (0 until arr.length()).map { arr.getJSONObject(it) }.map { it.optString("key") to it.optLong("until") }
+            val n = try {
+                onDismiss(items)
+            } catch (e: Exception) {
+                Log.e(TAG, "알림 지우기 오류: $e")
+                0
+            }
+            Log.d(TAG, "알림 지우기 요청 ${items.size}개, 지움 ${n}개")
+            return
+        }
         if (cmd.optString("type") == "snapshot") {
             Log.d(TAG, "상태창 다시 보내기 요청")
             try {

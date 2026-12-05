@@ -104,6 +104,17 @@ class HomeServerClient(context: Context, private val config: BridgeConfig) {
 
     fun queueSize(): Int = queue.size
 
+    /** 전송이 실패해서 재시도를 기다리는 중이면 바로 다시 보냄 (답장 통로가 다시 연결됐을 때 호출) */
+    fun flushIfWaiting() {
+        if (!config.homeEnabled) return
+        executor.execute {
+            if (retryTask != null) {
+                Log.d(TAG, "홈서버 다시 연결됨: 밀린 알림 바로 전송")
+                flushNow()
+            }
+        }
+    }
+
     fun shutdown() {
         executor.shutdownNow()
     }

@@ -21,24 +21,26 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 갤럭시 알림을 홈서버로 보내는 서비스.
- * (예전 디스코드 전송/답장/알림창 미러링은 제거함. 카톡 답장 버튼 저장은 홈서버 답장 기능용으로 남김)
+ * (예전 디스코드 전송/답장/알림창 미러링은 제거함. 카톡/문자 답장 버튼 저장은 홈서버 답장 기능용으로 남김)
  */
 class NotificationListener : NotificationListenerService() {
 
     companion object {
         private const val TAG = "KDBridge"
         private const val KAKAO_PACKAGE = "com.kakao.talk"
+        /** 답장 기능을 저장하는 앱: 카톡, 삼성 메시지, 구글 메시지 */
+        private val REPLY_PACKAGES = setOf(KAKAO_PACKAGE, "com.samsung.android.messaging", "com.google.android.apps.messaging")
         var instance: NotificationListener? = null
     }
 
     private var isServiceActive = true
 
-    // 카톡 알림의 답장 기능 (알림 키 → (답장 기능, 받은 시각)). 알림이 사라져도 들고 있음
+    // 카톡/문자 알림의 답장 기능 (알림 키 → (답장 기능, 받은 시각)). 알림이 사라져도 들고 있음
     // 갤럭시 재부팅이나 이 앱이 다시 시작되면 사라짐 (그때 알림창에 남아 있던 카톡은 복구)
     private val replyActions = ConcurrentHashMap<String, Pair<Notification.Action, Long>>()
     private val MAX_REPLY_ACTIONS = 300
 
-    // 홈서버 → 갤럭시 명령 통로 (카톡 답장)
+    // 홈서버 → 갤럭시 명령 통로 (카톡/문자 답장, 알림 지우기)
     private var replyChannel: ReplyChannel? = null
 
     // 홈서버 전송
@@ -56,7 +58,9 @@ class NotificationListener : NotificationListenerService() {
         replyChannel = ReplyChannel(this, BridgeConfig(this),
             onReply = { keys, text -> replyByKeys(keys, text) },
             capsProvider = { replyActions.map { (k, v) -> k to v.second } },
-            onSnapshot = { home?.requestSnapshot() }
+            onSnapshot = { home?.requestSnapshot() },
+            onDismiss = { items -> dismissByKeys(items) },
+            onConnected = { home?.flushIfWaiting() }
         ).also { it.start() }
     }
 
@@ -252,7 +256,7 @@ class NotificationListener : NotificationListenerService() {
         if (!isServiceActive) return
         if (sbn.packageName == packageName) return
         forwardToHome(sbn, "posted")
-        if (sbn.packageName == KAKAO_PACKAGE) saveReplyAction(sbn)
+        if (sbn.packageName in REPLY_PACKAGES) saveReplyAction(sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -260,7 +264,7 @@ class NotificationListener : NotificationListenerService() {
         forwardToHome(sbn, "removed")
     }
 
-    // ======================== 카톡 답장 버튼 저장 ========================
+    // ======================== 카톡/문자 답장 버튼 저장 ========================
 
     private fun saveReplyAction(sbn: StatusBarNotification) {
         val action = sbn.notification.actions?.firstOrNull { it.remoteInputs?.isNotEmpty() == true } ?: return
@@ -273,18 +277,18 @@ class NotificationListener : NotificationListenerService() {
         replyChannel?.capsChanged()
     }
 
-    /** 서비스가 다시 연결됐을 때 알림창에 남아 있는 카톡 알림에서 답장 버튼 복구 */
+    /** 서비스가 다시 연결됐을 때 알림창에 남아 있는 카톡/문자 알림에서 답장 버튼 복구 */
     private fun restoreReplyActions() {
         try {
             for (sbn in activeNotifications) {
-                if (sbn.packageName == KAKAO_PACKAGE) saveReplyAction(sbn)
+                if (sbn.packageName in REPLY_PACKAGES) saveReplyAction(sbn)
             }
         } catch (e: Exception) {
             Log.e(TAG, "답장 버튼 복구 오류: $e")
         }
     }
 
-    // ======================== 카톡 답장 ========================
+    // ======================== 카톡/문자 답장 ========================
 
     /**
      * 홈서버에서 온 답장 보내기. keys: 그 방의 알림 키들 (최근 것부터).
@@ -314,8 +318,37 @@ class NotificationListener : NotificationListenerService() {
             }
         }
         replyChannel?.capsChanged()
-        return if (expired) "카톡 답장 기능이 만료되었습니다 (이 방에 카톡이 다시 와야 합니다)"
-               else "답장 기능이 없습니다 (갤럭시 재시작 등으로 사라짐, 이 방에 카톡이 다시 와야 합니다)"
+        return if (expired) "답장 기능이 만료되었습니다 (이 방에 메시지가 다시 와야 합니다)"
+               else "답장 기능이 없습니다 (갤럭시 재시작 등으로 사라짐, 이 방에 메시지가 다시 와야 합니다)"
+    }
+
+    // ======================== 알림 지우기 ========================
+
+    /**
+     * 홈서버에서 읽은 방의 알림을 갤럭시 알림창에서 지움.
+     * items: [(알림 키, 이 시각까지 온 것만)]. 그 뒤에 새로 온 알림, 진행 중 알림(통화 중 등)은 남김.
+     * 그 묶음(카톡 등)에 남은 알림이 없으면 묶음 요약 알림도 지움. 답장 기능은 그대로 들고 있음. 반환: 지운 개수
+     */
+    fun dismissByKeys(items: List<Pair<String, Long>>): Int {
+        val want = items.toMap()
+        val active: Array<StatusBarNotification> = try { activeNotifications ?: emptyArray() } catch (e: Exception) { emptyArray() }
+        val gone = HashSet<String>()
+        for (sbn in active) {
+            val until = want[sbn.key] ?: continue
+            if (sbn.isOngoing || sbn.postTime > until) continue
+            cancelNotification(sbn.key)
+            gone.add(sbn.key)
+        }
+        if (gone.isEmpty()) return 0
+        // 묶음 요약만 남는 경우 정리
+        val touched = active.filter { it.key in gone }.map { it.groupKey }.toSet()
+        for (sbn in active) {
+            if (sbn.groupKey !in touched || sbn.key in gone) continue
+            if ((sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0) continue
+            val left = active.any { it.groupKey == sbn.groupKey && it.key != sbn.key && it.key !in gone }
+            if (!left) cancelNotification(sbn.key)
+        }
+        return gone.size
     }
 
     // ======================== 서비스 제어 ========================
