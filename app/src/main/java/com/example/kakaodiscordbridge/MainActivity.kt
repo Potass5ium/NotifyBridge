@@ -24,31 +24,57 @@ class MainActivity : Activity() {
         }
 
         val titleText = TextView(this).apply {
-            text = "KakaoDiscord Bridge 설정"
+            text = "NotifyBridge 설정"
             textSize = 22f
             setPadding(0, 0, 0, 32)
         }
         layout.addView(titleText)
 
-        val etToken = addField(layout, "Bot Token", config.botToken)
-        val etServerId = addField(layout, "Server ID", config.serverId)
-        val etCategoryId = addField(layout, "카톡 카테고리 ID", config.categoryId)
-        val etUserId = addField(layout, "내 Discord 사용자 ID", config.myUserId)
-        val etLogId = addField(layout, "로그 채널 ID", config.logChannelId)
-        val etSettingsId = addField(layout, "설정 채널 ID", config.settingsChannelId)
-        val etAlertId = addField(layout, "알림 채널 ID", config.alertChannelId)
+        // ── 홈서버 알림 전송 ──
+        val etHomeUrl = addField(layout, "홈서버 주소 (Tailscale)", config.homeServerUrl)
+
+        val homeStatus = TextView(this).apply {
+            text = NotificationListener.instance?.homeStatus() ?: "홈서버: 알림 접근 권한이 켜지면 시작됩니다"
+            textSize = 14f
+            setPadding(0, 8, 0, 8)
+        }
+
+        val btnHomeToggle = Button(this)
+        fun refreshHomeToggle() {
+            btnHomeToggle.text = if (config.homeEnabled) "홈서버 전송: 켜짐 (누르면 끄기)" else "홈서버 전송: 꺼짐 (누르면 켜기)"
+        }
+        refreshHomeToggle()
+        btnHomeToggle.setOnClickListener {
+            config.homeEnabled = !config.homeEnabled
+            refreshHomeToggle()
+            if (config.homeEnabled) NotificationListener.instance?.resyncHome()
+        }
+        layout.addView(btnHomeToggle)
+
+        val btnHomeTest = Button(this).apply {
+            text = "홈서버 연결 시험"
+            setOnClickListener {
+                config.homeServerUrl = etHomeUrl.text.toString().trim()
+                val listener = NotificationListener.instance
+                if (listener == null) {
+                    homeStatus.text = "실패: 알림 접근 권한을 먼저 켜주세요"
+                    return@setOnClickListener
+                }
+                homeStatus.text = "시험 중..."
+                listener.testHome { result ->
+                    runOnUiThread { homeStatus.text = result }
+                }
+            }
+        }
+        layout.addView(btnHomeTest)
+        layout.addView(homeStatus)
 
         val btnSave = Button(this).apply {
             text = "저장"
             setOnClickListener {
-                config.botToken = etToken.text.toString().trim()
-                config.serverId = etServerId.text.toString().trim()
-                config.categoryId = etCategoryId.text.toString().trim()
-                config.myUserId = etUserId.text.toString().trim()
-                config.logChannelId = etLogId.text.toString().trim()
-                config.settingsChannelId = etSettingsId.text.toString().trim()
-                config.alertChannelId = etAlertId.text.toString().trim()
-                Toast.makeText(this@MainActivity, "저장 완료. 앱을 재시작하세요.", Toast.LENGTH_SHORT).show()
+                config.homeServerUrl = etHomeUrl.text.toString().trim()
+                NotificationListener.instance?.resyncHome()
+                Toast.makeText(this@MainActivity, "저장 완료", Toast.LENGTH_SHORT).show()
             }
         }
         layout.addView(btnSave)
@@ -82,7 +108,7 @@ class MainActivity : Activity() {
         }
         layout.addView(btnNotification)
         val statusText = TextView(this).apply {
-            text = if (config.isConfigured()) "상태: 설정 완료" else "상태: 설정 필요"
+            text = "알림 전송 (일시 중지 / 다시 시작)"
             textSize = 16f
             setPadding(0, 32, 0, 0)
         }
