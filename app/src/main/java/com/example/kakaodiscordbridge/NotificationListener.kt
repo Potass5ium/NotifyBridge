@@ -125,6 +125,8 @@ class NotificationListener : NotificationListenerService() {
             (n.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT)) == 0
         val media = if (isMessage) kakaoMedia(sbn, text) else null
         val avatar = if (isMessage) kakaoAvatar(sbn, "${if (isGroup) chatId else ""}|$title") else null
+        // 카톡 마지막 메시지 자체의 보낸 시각. 메시지를 수정하면 알림이 다시 올라오는데, 이 시각으로 원래 메시지를 찾음
+        val msgTime = if (pkg == KAKAO_PACKAGE) (lastMessage(extras)?.getLong("time", 0L) ?: 0L) else 0L
 
         return JSONObject()
             .put("type", "posted")
@@ -140,6 +142,7 @@ class NotificationListener : NotificationListenerService() {
             .put("summary", (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0)
             .put("ongoing", (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)
             .put("posted_at", sbn.postTime)
+            .put("msg_time", msgTime)
             .apply {
                 if (media != null) put("media", media)
                 if (avatar != null) put("avatar", avatar)
