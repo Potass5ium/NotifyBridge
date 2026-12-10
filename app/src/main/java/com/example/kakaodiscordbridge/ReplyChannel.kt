@@ -1,5 +1,8 @@
 package com.example.kakaodiscordbridge
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.os.BatteryManager
 import android.os.SystemClock
@@ -11,6 +14,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -22,6 +28,8 @@ import java.util.concurrent.TimeUnit
  * - reply: 카톡 알림의 답장 기능으로 보내고 결과 보고 (POST /notify/api/device/result)
  * - snapshot: 지금 알림창 전체를 홈서버로 다시 보냄 (홈서버 상태창 새로고침 버튼)
  * - dismiss: 홈서버에서 읽은 방의 알림을 갤럭시 알림창에서 지움
+ * - presence: 홈서버가 확정한 귀가/외출을 갤럭시 알림 "[ST] 귀가"/"[ST] 외출"로 띄움 (갤럭시 루틴이 이 알림을 보고
+ *   SmartThings 루틴 실행). 띄우면 홈서버에 받았다고 알림 (POST /notify/api/device/presence-ack)
  * - 연결할 때마다 배터리(%, 충전 중)를 함께 보냄
  * - 연결될 때마다 홈서버 알림 전송이 재시도 대기 중인지 확인해서 바로 보내게 함
  * - 답장 기능을 가진 알림 키 목록이 바뀌면 홈서버에 알림 (POST /notify/api/device/caps)
@@ -47,6 +55,8 @@ class ReplyChannel(
         private const val WAIT_SEC = 25
         private const val CRASH_FILE = "last_crash.txt"
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val PRESENCE_CHANNEL = "presence"
+        private const val PRESENCE_NOTIF_ID = 7001
 
         /** 앱이 오류로 꺼질 때 내용을 파일로 남김 (다음에 켜질 때 홈서버로 보냄) */
         fun installCrashRecorder(context: Context) {
@@ -158,6 +168,20 @@ class ReplyChannel(
     }
 
     private fun handle(cmd: JSONObject) {
+        if (cmd.optString("type") == "presence") {
+            val id = cmd.optLong("id")
+            val state = cmd.optString("state")
+            if (state != "home" && state != "away") return
+            val shown = try {
+                showPresence(state, cmd.optLong("at"))
+            } catch (e: Exception) {
+                Log.e(TAG, "귀가/외출 알림 오류: $e")
+                false
+            }
+            // 띄웠을 때만 받았다고 알림 (못 띄우면 홈서버가 60초 뒤 다시 보냄)
+            if (shown) sender.execute { post("/notify/api/device/presence-ack", JSONObject().put("id", id)) }
+            return
+        }
         if (cmd.optString("type") == "dismiss") {
             val arr = cmd.optJSONArray("items") ?: JSONArray()
             val items = (0 until arr.length()).map { arr.getJSONObject(it) }.map { it.optString("key") to it.optLong("until") }
@@ -194,6 +218,31 @@ class ReplyChannel(
             post("/notify/api/device/result", JSONObject().put("id", id).put("ok", err == null).put("error", err ?: ""))
         }
         capsChanged()   // 실패해서 못 쓰게 된 답장 기능이 있으면 목록 갱신
+    }
+
+    /** "[ST] 귀가"/"[ST] 외출" 알림 띄우기. 알림 권한이 꺼져 있으면 false */
+    private fun showPresence(state: String, at: Long): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.areNotificationsEnabled()) {
+            Log.w(TAG, "알림 권한이 꺼져 있어 귀가/외출 알림을 띄우지 못함")
+            return false
+        }
+        nm.createNotificationChannel(
+            NotificationChannel(PRESENCE_CHANNEL, "귀가/외출 (루틴용)", NotificationManager.IMPORTANCE_LOW)
+                .apply { description = "홈서버가 판정한 귀가/외출. 갤럭시 루틴이 이 알림을 보고 SmartThings 루틴을 실행합니다" }
+        )
+        val title = if (state == "home") "[ST] 귀가" else "[ST] 외출"
+        val time = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(if (at > 0) at else System.currentTimeMillis()))
+        val n = Notification.Builder(context, PRESENCE_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title)
+            .setContentText("홈서버 판정 $time")
+            .setAutoCancel(true)
+            .setTimeoutAfter(10 * 60 * 1000L)   // 10분 뒤 알림창에서 저절로 사라짐
+            .build()
+        nm.notify(PRESENCE_NOTIF_ID, n)        // 같은 번호라 귀가/외출이 서로 바꿔 씀
+        Log.d(TAG, "귀가/외출 알림: $title")
+        return true
     }
 
     // ======================== 보고 ========================
