@@ -145,6 +145,12 @@ class MainActivity : Activity() {
         setContentView(scrollView)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 재부팅 뒤 알림 읽기가 안 붙어 있으면(홈서버 연결도 멈춤) 앱을 연 김에 다시 붙이기 요청
+        if (NotificationListener.instance == null) BootReceiver.rebind(this)
+    }
+
     private fun addField(layout: android.widget.LinearLayout, label: String, value: String): EditText {
         val tv = TextView(this).apply {
             text = label
