@@ -7,6 +7,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
@@ -63,6 +67,7 @@ class ReplyChannel(
         private const val PRESENCE_CHANNEL = "presence"
         private const val PRESENCE_NOTIF_ID = 7001
         private const val KICKED = "kicked"   // pollOnce: 충전 상태 때문에 일부러 끊음
+        private const val VPN_OFF_CHECK_SEC = 300L   // VPN이 꺼져 있을 때 만약을 위해 확인하는 간격
 
         /** 앱이 오류로 꺼질 때 내용을 파일로 남김 (다음에 켜질 때 홈서버로 보냄) */
         fun installCrashRecorder(context: Context) {
@@ -90,6 +95,19 @@ class ReplyChannel(
     @Volatile private var helloSent = false
     @Volatile private var currentCall: okhttp3.Call? = null   // 지금 기다리는 중인 poll
     @Volatile private var kicked = false                     // 일부러 끊은 poll (실패로 치지 않음)
+    private val napLock = java.lang.Object()                  // 재시도 대기 (VPN이 켜지면 바로 깨움)
+    @Volatile private var netWake = false
+
+    // Tailscale(VPN)이 연결되면 재시도 대기를 끊고 바로 연결 (꺼져 있는 동안 대기가 60초까지 늘어나 있어서)
+    private val vpnCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            synchronized(napLock) {
+                netWake = true
+                napLock.notifyAll()
+            }
+            Log.d(TAG, "VPN 연결됨 - 홈서버에 바로 다시 연결")
+        }
+    }
 
     // 충전기를 꽂거나 빼면: 2초 뒤(안드로이드 충전 상태가 바뀐 뒤) 기다리던 poll을 끊고 바로 새로 물어
     // 최신 배터리/충전 상태를 보냄. 원래는 다음 poll(최대 25초 뒤)에야 보내져 Server 화면 반영이 늦었음
@@ -120,6 +138,16 @@ class ReplyChannel(
         } catch (e: Exception) {
             Log.w(TAG, "충전 연결 감지 등록 실패: $e")
         }
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)   // 기본 요청은 VPN을 빼므로 지움
+                .build()
+            cm.registerNetworkCallback(req, vpnCallback)
+        } catch (e: Exception) {
+            Log.w(TAG, "VPN 연결 감지 등록 실패: $e")
+        }
         worker.execute { loop() }
     }
 
@@ -133,6 +161,10 @@ class ReplyChannel(
     fun shutdown() {
         running = false
         try { context.unregisterReceiver(powerReceiver) } catch (_: Exception) { }
+        try {
+            (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(vpnCallback)
+        } catch (_: Exception) { }
+        synchronized(napLock) { napLock.notifyAll() }
         worker.shutdownNow()
         sender.shutdownNow()
     }
@@ -168,12 +200,20 @@ class ReplyChannel(
                 } catch (e: Exception) {
                     Log.e(TAG, "연결 후 처리 오류: $e")
                 }
+            } else if (!vpnOn()) {
+                // Tailscale(VPN)이 꺼져 있으면 홈서버에 닿을 수 없으니 재시도하지 않고 VPN이 켜지기만 기다림 (만약을 위해 5분마다 한 번)
+                backoff = 0
+                lastResult = "Tailscale 꺼짐 (켜지면 바로 연결)"
+                Log.w(TAG, "$lastResult: $err")
+                helloSent = false
+                nap(VPN_OFF_CHECK_SEC)
             } else {
+                // VPN은 켜져 있는데 실패: 홈서버 재시작, 인터넷 끊김 등 → 5초부터 60초까지 늘려 가며 재시도
                 backoff = if (backoff == 0L) 5 else minOf(backoff * 2, 60)
                 lastResult = "연결 실패: $err (${backoff}초 뒤 재시도)"
                 Log.w(TAG, lastResult)
                 helloSent = false   // 다시 연결되면 시작 보고와 목록부터
-                sleep(backoff)
+                if (nap(backoff)) backoff = 0   // VPN이 켜져서 일찍 깸: 대기 시간도 처음부터
             }
         }
     }
@@ -341,6 +381,34 @@ class ReplyChannel(
     }
 
     private fun baseUrl(): String? = config.homeServerUrl.trim().trimEnd('/').ifEmpty { null }
+
+    /** 지금 VPN(Tailscale)이 연결되어 있는지 (확인 못 하면 켜져 있다고 봄: 재시도는 계속) */
+    private fun vpnOn(): Boolean = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+    } catch (_: Exception) {
+        true
+    }
+
+    /** 재시도 대기. VPN이 연결되면 일찍 깨고 true */
+    private fun nap(sec: Long): Boolean {
+        synchronized(napLock) {
+            // 실패한 연결 시도 중에 VPN이 켜졌어도 놓치지 않게 여기서는 지우지 않음 (깬 뒤에 지움)
+            val end = System.currentTimeMillis() + sec * 1000
+            while (running && !netWake) {
+                val left = end - System.currentTimeMillis()
+                if (left <= 0) break
+                try {
+                    napLock.wait(left)
+                } catch (_: InterruptedException) {
+                    running = false
+                }
+            }
+            val woke = netWake
+            netWake = false
+            return woke
+        }
+    }
 
     private fun sleep(sec: Long) {
         try {
