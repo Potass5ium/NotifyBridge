@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.BatteryManager
+import android.os.Build
+import android.provider.Settings
 import android.os.SystemClock
 import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
@@ -255,11 +257,16 @@ class ReplyChannel(
         val prefs = context.getSharedPreferences("bridge_runtime", Context.MODE_PRIVATE)
         val lastBoot = prefs.getLong("boot_at", 0)
         val boot = Math.abs(bootAt - lastBoot) > 60_000
+        // 기종: 모델 코드(SM-S926N 등)와 휴대폰에 저장된 기기 이름(삼성: 설정 > 휴대전화 정보의 이름)
+        val deviceName = try { Settings.Global.getString(context.contentResolver, "device_name") ?: "" } catch (_: Exception) { "" }
         val body = JSONObject()
             .put("device", HomeServerClient.DEVICE)
             .put("started_at", startedAt)
             .put("boot", boot)
             .put("crash", crash)
+            .put("model", Build.MODEL ?: "")
+            .put("device_name", deviceName)
+            .put("boot_at", bootAt)   // 휴대폰이 켜진 시각: 홈서버가 "재부팅 뒤 3분 안에 시작"이면 재부팅으로 표시
         val err = post("/notify/api/device/hello", body)
         if (err == null) {
             prefs.edit().putLong("boot_at", bootAt).apply()

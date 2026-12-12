@@ -17,8 +17,8 @@ import android.util.Log
 
 /**
  * 갤럭시 재부팅 뒤 자가 점검.
- * - 부팅 직후: 알림 읽기(NotificationListener)를 다시 붙여 달라고 요청 (삼성은 재부팅 뒤 안 붙는 경우가 있음.
- *   붙지 않으면 홈서버 연결도 시작되지 않음)
+ * - 30초 뒤: 알림 읽기(NotificationListener)가 아직 안 붙었으면 다시 붙여 달라고 요청 (삼성은 재부팅 뒤 안 붙는 경우가 있음.
+ *   붙지 않으면 홈서버 연결도 시작되지 않음). 이미 붙어 있으면 요청하지 않음 (요청하면 연결이 한 번 더 새로 시작됨)
  * - 90초 뒤: 아직 안 붙었으면 한 번 더 요청하고 "NotifyBridge를 열어 주세요" 알림,
  *   VPN(Tailscale)이 꺼져 있으면 "Tailscale을 켜 주세요" 알림. 둘 다 정상이면 아무것도 띄우지 않음
  */
@@ -26,13 +26,16 @@ class BootReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "KDBridge"
         private const val ACTION_CHECK = "com.example.kakaodiscordbridge.BOOT_CHECK"
+        private const val ACTION_REBIND = "com.example.kakaodiscordbridge.BOOT_REBIND"
+        private const val REBIND_DELAY_MS = 30_000L
         private const val CHECK_DELAY_MS = 90_000L
         private const val CHANNEL = "status_check"
         private const val NOTIF_ID = 7002
         private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
 
-        /** 알림 읽기 다시 붙이기 요청 (권한이 꺼져 있으면 안드로이드가 무시함) */
+        /** 알림 읽기 다시 붙이기 요청 (이미 붙어 있으면 하지 않음. 권한이 꺼져 있으면 안드로이드가 무시함) */
         fun rebind(context: Context) {
+            if (NotificationListener.instance != null) return
             try {
                 NotificationListenerService.requestRebind(ComponentName(context, NotificationListener::class.java))
                 Log.d(TAG, "알림 읽기 다시 붙이기 요청")
@@ -45,21 +48,22 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
-                Log.d(TAG, "부팅 완료 - 알림 읽기 다시 붙이기, 90초 뒤 점검 예약")
-                rebind(context)
-                scheduleCheck(context)
+                Log.d(TAG, "부팅 완료 - 30초 뒤 알림 읽기 확인, 90초 뒤 점검 예약")
+                schedule(context, ACTION_REBIND, 1, REBIND_DELAY_MS)
+                schedule(context, ACTION_CHECK, 0, CHECK_DELAY_MS)
             }
+            ACTION_REBIND -> rebind(context)
             ACTION_CHECK -> check(context)
         }
     }
 
-    private fun scheduleCheck(context: Context) {
+    private fun schedule(context: Context, action: String, code: Int, delayMs: Long) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = PendingIntent.getBroadcast(
-            context, 0, Intent(context, BootReceiver::class.java).setAction(ACTION_CHECK),
+            context, code, Intent(context, BootReceiver::class.java).setAction(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + CHECK_DELAY_MS, pi)
+        am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, pi)
     }
 
     private fun check(context: Context) {
