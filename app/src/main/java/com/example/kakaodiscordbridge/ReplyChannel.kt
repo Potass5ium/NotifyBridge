@@ -3,7 +3,10 @@ package com.example.kakaodiscordbridge
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
@@ -59,6 +62,7 @@ class ReplyChannel(
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val PRESENCE_CHANNEL = "presence"
         private const val PRESENCE_NOTIF_ID = 7001
+        private const val KICKED = "kicked"   // pollOnce: 충전 상태 때문에 일부러 끊음
 
         /** 앱이 오류로 꺼질 때 내용을 파일로 남김 (다음에 켜질 때 홈서버로 보냄) */
         fun installCrashRecorder(context: Context) {
@@ -84,6 +88,19 @@ class ReplyChannel(
     private val sender = Executors.newSingleThreadScheduledExecutor()  // 결과/목록/시작 보고
     @Volatile private var running = false
     @Volatile private var helloSent = false
+    @Volatile private var currentCall: okhttp3.Call? = null   // 지금 기다리는 중인 poll
+    @Volatile private var kicked = false                     // 일부러 끊은 poll (실패로 치지 않음)
+
+    // 충전기를 꽂거나 빼면: 2초 뒤(안드로이드 충전 상태가 바뀐 뒤) 기다리던 poll을 끊고 바로 새로 물어
+    // 최신 배터리/충전 상태를 보냄. 원래는 다음 poll(최대 25초 뒤)에야 보내져 Server 화면 반영이 늦었음
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            try {
+                sender.schedule({ kickPoll() }, 2, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+            }
+        }
+    }
     private var capsTask: java.util.concurrent.ScheduledFuture<*>? = null
 
     @Volatile
@@ -93,11 +110,29 @@ class ReplyChannel(
     fun start() {
         if (running) return
         running = true
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+            }
+            if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(powerReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else context.registerReceiver(powerReceiver, filter)
+        } catch (e: Exception) {
+            Log.w(TAG, "충전 연결 감지 등록 실패: $e")
+        }
         worker.execute { loop() }
+    }
+
+    private fun kickPoll() {
+        val c = currentCall ?: return
+        kicked = true
+        c.cancel()
+        Log.d(TAG, "충전 상태 바뀜 - 배터리 정보 바로 보냄")
     }
 
     fun shutdown() {
         running = false
+        try { context.unregisterReceiver(powerReceiver) } catch (_: Exception) { }
         worker.shutdownNow()
         sender.shutdownNow()
     }
@@ -124,6 +159,7 @@ class ReplyChannel(
                 if (helloSent) sendCaps()
             }
             val err = pollOnce()
+            if (err == KICKED) continue   // 충전 상태 때문에 일부러 끊음: 바로 다시 물음
             if (err == null) {
                 backoff = 0
                 lastResult = "연결됨"
@@ -149,14 +185,19 @@ class ReplyChannel(
             val req = Request.Builder()
                 .url("$base/notify/api/device/poll?device=${HomeServerClient.DEVICE}&wait=$WAIT_SEC${batteryQuery()}")
                 .get().build()
-            client.newCall(req).execute().use { resp ->
+            val call = client.newCall(req)
+            currentCall = call
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return "HTTP ${resp.code}"
                 val cmds = JSONObject(resp.body?.string() ?: "{}").optJSONArray("commands") ?: JSONArray()
                 for (i in 0 until cmds.length()) handle(cmds.getJSONObject(i))
                 null
             }
         } catch (e: Exception) {
-            "${e.javaClass.simpleName}: ${e.message ?: ""}"
+            if (kicked) KICKED else "${e.javaClass.simpleName}: ${e.message ?: ""}"
+        } finally {
+            currentCall = null
+            kicked = false
         }
     }
 
