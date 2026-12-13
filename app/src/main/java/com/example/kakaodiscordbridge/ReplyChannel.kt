@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit
  * - presence: 홈서버가 확정한 귀가/외출을 갤럭시 알림 "[ST] 귀가"/"[ST] 외출"로 띄움 (갤럭시 루틴이 이 알림을 보고
  *   SmartThings 루틴 실행). 띄우면 홈서버에 받았다고 알림 (POST /notify/api/device/presence-ack)
  * - 연결할 때마다 배터리(%, 충전 중)를 함께 보냄
+ * - 연결할 때마다 무선 디버깅 상태(켜짐, 권한, 와이파이 IP, 포트)도 함께 보냄. 꺼져 있으면 켬 (AdbWifiKeeper)
  * - 연결될 때마다 홈서버 알림 전송이 재시도 대기 중인지 확인해서 바로 보내게 함
  * - 답장 기능을 가진 알림 키 목록이 바뀌면 홈서버에 알림 (POST /notify/api/device/caps)
  * - 앱이 켜질 때 시작 시각, 갤럭시 재부팅 직후인지, 지난번 오류로 꺼졌다면 그 내용 보고 (POST /notify/api/device/hello)
@@ -88,6 +89,8 @@ class ReplyChannel(
         .readTimeout((WAIT_SEC + 15).toLong(), TimeUnit.SECONDS)   // 홈서버가 최대 25초 기다렸다 응답
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    private val adbWifi = AdbWifiKeeper(context, config)               // 무선 디버깅 유지
 
     private val worker = Executors.newSingleThreadExecutor()          // 기다리기(poll) 전용
     private val sender = Executors.newSingleThreadScheduledExecutor()  // 결과/목록/시작 보고
@@ -165,6 +168,7 @@ class ReplyChannel(
             (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(vpnCallback)
         } catch (_: Exception) { }
         synchronized(napLock) { napLock.notifyAll() }
+        adbWifi.shutdown()
         worker.shutdownNow()
         sender.shutdownNow()
     }
@@ -185,6 +189,11 @@ class ReplyChannel(
             if (!config.homeEnabled) {
                 sleep(30)
                 continue
+            }
+            try {
+                adbWifi.tick()
+            } catch (e: Exception) {
+                Log.w(TAG, "무선 디버깅 확인 오류: $e")
             }
             if (!helloSent) {
                 helloSent = sendHello()
@@ -223,7 +232,7 @@ class ReplyChannel(
         val base = baseUrl() ?: return "홈서버 주소가 비어 있습니다"
         return try {
             val req = Request.Builder()
-                .url("$base/notify/api/device/poll?device=${HomeServerClient.DEVICE}&wait=$WAIT_SEC${batteryQuery()}")
+                .url("$base/notify/api/device/poll?device=${HomeServerClient.DEVICE}&wait=$WAIT_SEC${batteryQuery()}${adbWifiQuery()}")
                 .get().build()
             val call = client.newCall(req)
             currentCall = call
@@ -246,6 +255,13 @@ class ReplyChannel(
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         if (pct in 0..100) "&battery=$pct&charging=${if (bm.isCharging) 1 else 0}" else ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    /** 무선 디버깅 상태 (읽지 못하면 빈 문자열) */
+    private fun adbWifiQuery(): String = try {
+        adbWifi.query()
     } catch (_: Exception) {
         ""
     }

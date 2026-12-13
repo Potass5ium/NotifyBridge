@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 무선 디버깅 유지: 꺼지면 다시 켬. PC에서 한 번 허용해야 함 (adb shell pm grant ... WRITE_SECURE_SETTINGS) -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <!-- 무선 디버깅 포트 찾기(mDNS): 안드로이드 17부터 로컬 네트워크 권한 필요 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- 재부팅 뒤 점검: VPN(Tailscale)이 켜져 있는지 확인 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 재부팅 뒤 점검 알림을 누르면 Tailscale 앱을 열기 위함 (안드로이드 11부터 다른 앱을 찾으려면 필요) -->

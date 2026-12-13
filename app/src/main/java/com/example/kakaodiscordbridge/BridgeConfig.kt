@@ -27,6 +27,11 @@ class BridgeConfig(context: Context) {
         get() = prefs.getBoolean("home_enabled", true)
         set(value) = prefs.edit().putBoolean("home_enabled", value).apply()
 
+    /** 갤럭시 무선 디버깅 유지 (꺼지면 다시 켜고 포트를 홈서버에 알림). AdbWifiKeeper 참고 */
+    var adbWifiKeep: Boolean
+        get() = prefs.getBoolean("adb_wifi_keep", true)
+        set(value) = prefs.edit().putBoolean("adb_wifi_keep", value).apply()
+
     /** 디스코드 기능 제거 후 남은 예전 설정(봇 토큰, 채널 목록, 보낸 메시지 기록) 삭제. 이미 지웠으면 아무것도 안 함 */
     fun clearLegacyDiscord(context: Context) {
         if (LEGACY_DISCORD_KEYS.none { prefs.contains(it) }) return

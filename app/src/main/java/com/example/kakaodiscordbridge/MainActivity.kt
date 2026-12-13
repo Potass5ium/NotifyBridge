@@ -15,14 +15,19 @@ import android.app.Activity
 class MainActivity : Activity() {
 
     private lateinit var config: BridgeConfig
+    private var adbStatus: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 귀가/외출 알림("[ST] 귀가")을 띄우려면 안드로이드 13부터 알림 권한이 필요
+        // 무선 디버깅 포트를 찾으려면(mDNS) 안드로이드 17부터 근처 기기(로컬 네트워크) 권한이 필요
+        val ask = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+            ask.add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        if (!AdbWifiKeeper.hasLocalNetworkPermission(this)) ask.add(AdbWifiKeeper.PERM_LOCAL_NETWORK)
+        if (ask.isNotEmpty()) requestPermissions(ask.toTypedArray(), 1)
 
         config = BridgeConfig(this)
 
@@ -76,6 +81,25 @@ class MainActivity : Activity() {
         }
         layout.addView(btnHomeTest)
         layout.addView(homeStatus)
+
+        // ── 무선 디버깅 유지 (서버 PC 화면 연결용) ──
+        val btnAdbToggle = Button(this)
+        fun refreshAdbToggle() {
+            btnAdbToggle.text = if (config.adbWifiKeep) "무선 디버깅 유지: 켜짐 (누르면 끄기)" else "무선 디버깅 유지: 꺼짐 (누르면 켜기)"
+        }
+        refreshAdbToggle()
+        btnAdbToggle.setOnClickListener {
+            config.adbWifiKeep = !config.adbWifiKeep
+            refreshAdbToggle()
+            adbStatus?.text = AdbWifiKeeper.statusText(this)
+        }
+        layout.addView(btnAdbToggle)
+        adbStatus = TextView(this).apply {
+            text = AdbWifiKeeper.statusText(this@MainActivity)
+            textSize = 14f
+            setPadding(0, 8, 0, 8)
+        }
+        layout.addView(adbStatus)
 
         val btnSave = Button(this).apply {
             text = "저장"
@@ -149,6 +173,7 @@ class MainActivity : Activity() {
         super.onResume()
         // 재부팅 뒤 알림 읽기가 안 붙어 있으면(홈서버 연결도 멈춤) 앱을 연 김에 다시 붙이기 요청
         if (NotificationListener.instance == null) BootReceiver.rebind(this)
+        adbStatus?.text = AdbWifiKeeper.statusText(this)
     }
 
     private fun addField(layout: android.widget.LinearLayout, label: String, value: String): EditText {
