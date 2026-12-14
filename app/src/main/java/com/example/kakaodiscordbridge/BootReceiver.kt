@@ -17,7 +17,6 @@ import android.util.Log
 
 /**
  * 갤럭시 재부팅 뒤 자가 점검.
- * - 바로, 그리고 30초 뒤: 와이파이에 연결되어 있으면 무선 디버깅 켜기 (AdbWifiKeeper, 권한이 있을 때만)
  * - 30초 뒤: 알림 읽기(NotificationListener)가 아직 안 붙었으면 다시 붙여 달라고 요청 (삼성은 재부팅 뒤 안 붙는 경우가 있음.
  *   붙지 않으면 홈서버 연결도 시작되지 않음). 이미 붙어 있으면 요청하지 않음 (요청하면 연결이 한 번 더 새로 시작됨)
  * - 90초 뒤: 아직 안 붙었으면 한 번 더 요청하고 "NotifyBridge를 열어 주세요" 알림,
@@ -50,13 +49,11 @@ class BootReceiver : BroadcastReceiver() {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED -> {
                 Log.d(TAG, "부팅 완료 - 30초 뒤 알림 읽기 확인, 90초 뒤 점검 예약")
-                AdbWifiKeeper.enableOnce(context)
                 schedule(context, ACTION_REBIND, 1, REBIND_DELAY_MS)
                 schedule(context, ACTION_CHECK, 0, CHECK_DELAY_MS)
             }
             ACTION_REBIND -> {
                 rebind(context)
-                AdbWifiKeeper.enableOnce(context)   // 부팅 직후에는 와이파이가 아직 안 붙어 있을 수 있어서 한 번 더
             }
             ACTION_CHECK -> check(context)
         }

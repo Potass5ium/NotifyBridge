@@ -27,7 +27,7 @@ class BridgeConfig(context: Context) {
         get() = prefs.getBoolean("home_enabled", true)
         set(value) = prefs.edit().putBoolean("home_enabled", value).apply()
 
-    /** 갤럭시 무선 디버깅 유지 (꺼지면 다시 켜고 포트를 홈서버에 알림). AdbWifiKeeper 참고 */
+    /** 홈서버에서 갤럭시 무선 디버깅 켜기 허용 (원격 화면 [연결]). 저장 이름은 예전 "유지" 그대로. AdbWifiKeeper 참고 */
     var adbWifiKeep: Boolean
         get() = prefs.getBoolean("adb_wifi_keep", true)
         set(value) = prefs.edit().putBoolean("adb_wifi_keep", value).apply()

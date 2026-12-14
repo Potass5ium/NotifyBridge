@@ -40,7 +40,8 @@ import java.util.concurrent.TimeUnit
  * - presence: 홈서버가 확정한 귀가/외출을 갤럭시 알림 "[ST] 귀가"/"[ST] 외출"로 띄움 (갤럭시 루틴이 이 알림을 보고
  *   SmartThings 루틴 실행). 띄우면 홈서버에 받았다고 알림 (POST /notify/api/device/presence-ack)
  * - 연결할 때마다 배터리(%, 충전 중)를 함께 보냄
- * - 연결할 때마다 무선 디버깅 상태(켜짐, 권한, 와이파이 IP, 포트)도 함께 보냄. 꺼져 있으면 켬 (AdbWifiKeeper)
+ * - 연결할 때마다 무선 디버깅 상태(켜짐, 권한, 와이파이 IP, 포트)도 함께 보냄
+ * - adbwifi: 홈서버 원격 화면의 [연결]/[해제]로 무선 디버깅 켜기/끄기 (AdbWifiKeeper)
  * - 연결될 때마다 홈서버 알림 전송이 재시도 대기 중인지 확인해서 바로 보내게 함
  * - 답장 기능을 가진 알림 키 목록이 바뀌면 홈서버에 알림 (POST /notify/api/device/caps)
  * - 앱이 켜질 때 시작 시각, 갤럭시 재부팅 직후인지, 지난번 오류로 꺼졌다면 그 내용 보고 (POST /notify/api/device/hello)
@@ -90,7 +91,7 @@ class ReplyChannel(
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private val adbWifi = AdbWifiKeeper(context, config)               // 무선 디버깅 유지
+    private val adbWifi = AdbWifiKeeper(context, config)               // 무선 디버깅 켜기/끄기
 
     private val worker = Executors.newSingleThreadExecutor()          // 기다리기(poll) 전용
     private val sender = Executors.newSingleThreadScheduledExecutor()  // 결과/목록/시작 보고
@@ -291,6 +292,14 @@ class ReplyChannel(
                 0
             }
             Log.d(TAG, "알림 지우기 요청 ${items.size}개, 지움 ${n}개")
+            return
+        }
+        if (cmd.optString("type") == "adbwifi") {
+            try {
+                adbWifi.command(cmd.optBoolean("on"))
+            } catch (e: Exception) {
+                Log.e(TAG, "무선 디버깅 명령 오류: $e")
+            }
             return
         }
         if (cmd.optString("type") == "snapshot") {

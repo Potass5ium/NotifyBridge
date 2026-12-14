@@ -82,10 +82,10 @@ class MainActivity : Activity() {
         layout.addView(btnHomeTest)
         layout.addView(homeStatus)
 
-        // ── 무선 디버깅 유지 (서버 PC 화면 연결용) ──
+        // ── 홈서버에서 무선 디버깅 켜기 허용 (서버 PC 화면 연결용) ──
         val btnAdbToggle = Button(this)
         fun refreshAdbToggle() {
-            btnAdbToggle.text = if (config.adbWifiKeep) "무선 디버깅 유지: 켜짐 (누르면 끄기)" else "무선 디버깅 유지: 꺼짐 (누르면 켜기)"
+            btnAdbToggle.text = if (config.adbWifiKeep) "홈서버에서 무선 디버깅 켜기: 허용 (누르면 막기)" else "홈서버에서 무선 디버깅 켜기: 막음 (누르면 허용)"
         }
         refreshAdbToggle()
         btnAdbToggle.setOnClickListener {
